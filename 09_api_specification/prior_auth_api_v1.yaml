@@ -1,0 +1,504 @@
+openapi: 3.0.3
+info:
+  title: Meridian Prior Authorization API
+  description: >
+    REST API for the Meridian Health electronic Prior Authorization (ePA) platform.
+    It supports submitting Prior Authorization requests, checking their status,
+    recording decisions, and looking up member coverage and drug PA criteria.
+    All Protected Health Information is transmitted over TLS and access is controlled
+    by role. This specification supports the ePA Workflow Modernization project and
+    aligns with the NCPDP SCRIPT 2017071 standard used for prescriber exchange.
+  version: 1.0.0
+  contact:
+    name: Meridian ePA Platform Team
+servers:
+  - url: https://api.meridianrx.example.com/epa/v1
+    description: Production
+  - url: https://sandbox.api.meridianrx.example.com/epa/v1
+    description: Sandbox
+tags:
+  - name: Prior Authorization
+    description: Submit, retrieve, update, and decide PA requests
+  - name: Members
+    description: Member coverage and eligibility lookups
+  - name: Drugs
+    description: Drug PA criteria lookups
+security:
+  - bearerAuth: []
+
+paths:
+  /pa-requests:
+    post:
+      tags: [Prior Authorization]
+      summary: Submit a new Prior Authorization request
+      operationId: submitPARequest
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PARequest'
+            example:
+              member_id: M100482910
+              prescriber_npi: "1234567890"
+              drug_ndc: "00006-0277-31"
+              requested_quantity: 30
+              days_supply: 30
+              diagnosis_code: E11.9
+              clinical_notes: Patient stable on therapy, requesting continuation.
+              step_therapy_tried: [metformin]
+              submission_channel: surescripts
+      responses:
+        '201':
+          description: PA request created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PARequestResponse'
+              example:
+                request_id: PA-2026-0001847
+                tracking_id: TRK-7F3A9C
+                status: submitted
+                member_id: M100482910
+                drug_ndc: "00006-0277-31"
+                received_at: "2026-05-29T14:08:22Z"
+        '400':
+          description: Invalid request payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Validation failed, for example the member is not eligible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error_code: MEMBER_NOT_ELIGIBLE
+                message: The member is not eligible on the date of service.
+                details: [Eligibility ended 2026-04-30]
+
+  /pa-requests/{request_id}:
+    get:
+      tags: [Prior Authorization]
+      summary: Retrieve a PA request and its current status
+      operationId: getPARequest
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: PA request found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PARequestDetail'
+              example:
+                request_id: PA-2026-0001847
+                member_id: M100482910
+                prescriber_npi: "1234567890"
+                drug_ndc: "00006-0277-31"
+                requested_quantity: 30
+                status: in_review
+                submitted_at: "2026-05-29T14:08:22Z"
+                decided_at: null
+                decision: null
+                missing_items: []
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: PA request not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /pa-requests/{request_id}/status:
+    patch:
+      tags: [Prior Authorization]
+      summary: Update the status of a PA request
+      operationId: updatePAStatus
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatusUpdate'
+            example:
+              status: pending_info
+              reason: Missing recent lab results.
+      responses:
+        '200':
+          description: Status updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PARequestDetail'
+        '400':
+          description: Invalid status transition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: PA request not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /pa-requests/{request_id}/decision:
+    post:
+      tags: [Prior Authorization]
+      summary: Record a clinical decision on a PA request
+      operationId: submitDecision
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Decision'
+            example:
+              decision: approved
+              decided_by: PH-44219
+              decision_reason: Clinical criteria met, step therapy documented.
+              criteria_met: true
+      responses:
+        '200':
+          description: Decision recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PARequestDetail'
+        '400':
+          description: Invalid decision payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: PA request not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Decision not allowed for the current status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /members/{member_id}/coverage:
+    get:
+      tags: [Members]
+      summary: Retrieve member coverage and formulary information
+      operationId: getMemberCoverage
+      parameters:
+        - name: member_id
+          in: path
+          required: true
+          description: The member identifier
+          schema:
+            type: string
+          example: M100482910
+      responses:
+        '200':
+          description: Member coverage found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberCoverage'
+              example:
+                member_id: M100482910
+                plan_id: PLN-COMM-204
+                group_id: GRP-88123
+                line_of_business: commercial
+                eligibility_status: active
+                effective_date: "2026-01-01"
+                termination_date: null
+                formulary_id: FRM-2026-A
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Member not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /drugs/{ndc}/pa-criteria:
+    get:
+      tags: [Drugs]
+      summary: Retrieve the PA criteria for a drug
+      operationId: getDrugPACriteria
+      parameters:
+        - name: ndc
+          in: path
+          required: true
+          description: The 11 digit National Drug Code
+          schema:
+            type: string
+          example: "00006-0277-31"
+      responses:
+        '200':
+          description: PA criteria found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PACriteria'
+              example:
+                drug_ndc: "00006-0277-31"
+                gpi: "27250010100320"
+                brand_name: Januvia
+                generic_name: sitagliptin
+                pa_required: true
+                criteria:
+                  - code: DX-T2DM
+                    description: Diagnosis of type 2 diabetes
+                    type: diagnosis
+                step_therapy:
+                  - metformin
+                quantity_limit:
+                  max_quantity: 30
+                  period_days: 30
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Drug not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    RequestId:
+      name: request_id
+      in: path
+      required: true
+      description: The PA request identifier
+      schema:
+        type: string
+      example: PA-2026-0001847
+  schemas:
+    PAStatus:
+      type: string
+      description: The lifecycle status of a PA request
+      enum: [submitted, in_review, pending_info, approved, denied, cancelled, expired]
+    PARequest:
+      type: object
+      required: [member_id, prescriber_npi, drug_ndc, requested_quantity]
+      properties:
+        member_id:
+          type: string
+          description: The member identifier
+        prescriber_npi:
+          type: string
+          description: The 10 digit National Provider Identifier
+          pattern: '^[0-9]{10}$'
+        drug_ndc:
+          type: string
+          description: The National Drug Code of the requested drug
+        requested_quantity:
+          type: integer
+          minimum: 1
+        days_supply:
+          type: integer
+          minimum: 1
+        diagnosis_code:
+          type: string
+          description: ICD-10 diagnosis code
+        clinical_notes:
+          type: string
+        step_therapy_tried:
+          type: array
+          items:
+            type: string
+        submission_channel:
+          type: string
+          enum: [surescripts, portal]
+    PARequestResponse:
+      type: object
+      properties:
+        request_id:
+          type: string
+        tracking_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/PAStatus'
+        member_id:
+          type: string
+        drug_ndc:
+          type: string
+        received_at:
+          type: string
+          format: date-time
+    PARequestDetail:
+      type: object
+      properties:
+        request_id:
+          type: string
+        member_id:
+          type: string
+        prescriber_npi:
+          type: string
+        drug_ndc:
+          type: string
+        requested_quantity:
+          type: integer
+        status:
+          $ref: '#/components/schemas/PAStatus'
+        submitted_at:
+          type: string
+          format: date-time
+        decided_at:
+          type: string
+          format: date-time
+          nullable: true
+        decision:
+          allOf:
+            - $ref: '#/components/schemas/Decision'
+          nullable: true
+        missing_items:
+          type: array
+          items:
+            type: string
+    StatusUpdate:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/PAStatus'
+        reason:
+          type: string
+    Decision:
+      type: object
+      required: [decision, decided_by]
+      properties:
+        decision:
+          type: string
+          enum: [approved, denied, more_info_needed]
+        decided_by:
+          type: string
+          description: Identifier of the pharmacist or the rules engine
+        decision_reason:
+          type: string
+        criteria_met:
+          type: boolean
+    MemberCoverage:
+      type: object
+      properties:
+        member_id:
+          type: string
+        plan_id:
+          type: string
+        group_id:
+          type: string
+        line_of_business:
+          type: string
+          enum: [commercial, medicare_part_d]
+        eligibility_status:
+          type: string
+          enum: [active, inactive, termed]
+        effective_date:
+          type: string
+          format: date
+        termination_date:
+          type: string
+          format: date
+          nullable: true
+        formulary_id:
+          type: string
+    PACriteria:
+      type: object
+      properties:
+        drug_ndc:
+          type: string
+        gpi:
+          type: string
+          description: Generic Product Identifier
+        brand_name:
+          type: string
+        generic_name:
+          type: string
+        pa_required:
+          type: boolean
+        criteria:
+          type: array
+          items:
+            $ref: '#/components/schemas/Criterion'
+        step_therapy:
+          type: array
+          items:
+            type: string
+        quantity_limit:
+          $ref: '#/components/schemas/QuantityLimit'
+    Criterion:
+      type: object
+      properties:
+        code:
+          type: string
+        description:
+          type: string
+        type:
+          type: string
+          enum: [diagnosis, step_therapy, quantity_limit, age, lab]
+    QuantityLimit:
+      type: object
+      properties:
+        max_quantity:
+          type: integer
+        period_days:
+          type: integer
+    Error:
+      type: object
+      required: [error_code, message]
+      properties:
+        error_code:
+          type: string
+        message:
+          type: string
+        details:
+          type: array
+          items:
+            type: string
